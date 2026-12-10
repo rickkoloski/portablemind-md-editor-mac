@@ -208,7 +208,13 @@ struct EditorContainer: NSViewRepresentable {
                     // Re-rendering would replace storage and reset
                     // the caret.
                     if self.isApplyingUserEditToSource { return }
-                    self.renderCurrentText(in: textView)
+                    // i07 / i08 (2026-12-10): `@Published` emits in
+                    // willSet, so `document.source` still holds the OLD
+                    // text here. Render the delivered value; reading
+                    // the property left the front tab one write behind
+                    // (and switching tabs "fixed" it by rebuilding the
+                    // view from the by-then-updated property).
+                    self.renderCurrentText(in: textView, source: newText)
                 }
                 .store(in: &cancellables)
 
@@ -421,7 +427,8 @@ struct EditorContainer: NSViewRepresentable {
 
         // MARK: - Rendering
 
-        func renderCurrentText(in textView: LiveRenderTextView) {
+        func renderCurrentText(in textView: LiveRenderTextView,
+                               source sourceOverride: String? = nil) {
             guard let textStorage = textView.textStorage else { return }
             // D17: render from `document.source` (the canonical
             // markdown), NOT from `textStorage.string`. After the user
@@ -430,7 +437,7 @@ struct EditorContainer: NSViewRepresentable {
             // double-encode. The renderer is called only on full
             // refresh paths (initial open, external file change), so
             // pulling source directly is the right semantic.
-            let source = document.source
+            let source = sourceOverride ?? document.source
             // D24 phase 4 — pass live container width to the renderer so
             // table column distribution tracks the actual editor viewport.
             // Falls back to 800pt when the container is mid-attach (the

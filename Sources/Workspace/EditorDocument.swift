@@ -105,25 +105,11 @@ final class EditorDocument: ObservableObject, Identifiable {
 
         watcher.onChange = { [weak self] newText in
             guard let self else { return }
-            Task { @MainActor in
-                // Skip the re-render when the watcher event is for our
-                // own save. `writeAndRewatch` sets `lastSavedSource =
-                // source` BEFORE restarting the watcher; if the
-                // incoming text matches, this is the file-system
-                // delivering the event for the bytes we just wrote.
-                // Without this gate, the editor's own save triggers a
-                // full storage rebuild via the document.$source sink
-                // in EditorContainer, which restores the caret by raw
-                // NSRange offset and lands it in the wrong cell when
-                // the rebuild changes byte positions (ZWS placeholders,
-                // attribute boundaries, etc.). Symptom: caret auto-
-                // advances to the next cell ~1-3s after each save,
-                // tracking the file-system event latency. 2026-05-22.
-                if newText == self.lastSavedSource { return }
-                self.externallyDeleted = false
-                self.source = newText
-                self.lastSavedSource = newText
-            }
+            Task { @MainActor in self.applyExternalText(newText) }
+        }
+        watcher.onDeleted = { [weak self] in
+            guard let self else { return }
+            Task { @MainActor in self.externallyDeleted = true }
         }
         // PM tabs have no local file to watch (read or write — saves
         // go through the connector, not the filesystem).
@@ -136,6 +122,35 @@ final class EditorDocument: ObservableObject, Identifiable {
 
     deinit {
         watcher.stop()
+    }
+
+    /// i07 / i08 (2026-12-10): the file changed on disk while this tab
+    /// had unsaved edits. The edits are kept (never silently replaced);
+    /// the tab shows a marker. Cleared by the next save or by a later
+    /// external change that arrives while the buffer is clean.
+    @Published private(set) var externalChangeWhileDirty: Bool = false
+
+    /// Reconcile text the watcher read from disk with the buffer.
+    /// - Own save echoing back (`== lastSavedSource`, 2026-05-22 guard)
+    ///   or text the buffer already holds: ignored, no re-render (a
+    ///   re-render restores the caret by raw offset and can land it in
+    ///   the wrong table cell).
+    /// - Clean buffer: replaced with the disk text.
+    /// - Unsaved edits: kept; `externalChangeWhileDirty` flags the tab.
+    func applyExternalText(_ newText: String) {
+        externallyDeleted = false
+        switch ExternalChangeDecision.decide(diskText: newText,
+                                             source: source,
+                                             lastSavedSource: lastSavedSource) {
+        case .ignore:
+            return
+        case .keepLocalEdits:
+            externalChangeWhileDirty = true
+        case .reload:
+            externalChangeWhileDirty = false
+            source = newText
+            lastSavedSource = newText
+        }
     }
 
     /// D19 phase 3: source has unsaved edits relative to the last
@@ -205,6 +220,7 @@ final class EditorDocument: ObservableObject, Identifiable {
             guard let url else { throw SaveError.noURL }
             try writeAndRewatch(url: url)
             lastSavedSource = source
+            externalChangeWhileDirty = false
 
         case .portableMind:
             guard let node = connectorNode else {

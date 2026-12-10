@@ -53,6 +53,10 @@ private struct TabItemView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.yellow)
                         .help("File no longer exists on disk")
+                } else if document.externalChangeWhileDirty {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .foregroundStyle(.orange)
+                        .help("Changed on disk while you have unsaved edits. Your edits are kept; saving overwrites the disk version.")
                 }
 
                 Text(document.displayName)
